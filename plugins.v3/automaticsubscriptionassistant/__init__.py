@@ -46,7 +46,7 @@ from .db.models import MODELS
 from .schemas.blacklist import media_snapshot
 from .services.blacklist import BLACKLIST_LOCK, BlacklistStore
 from .services.history import HistoryStore
-from .services.notifications import format_run_result
+from .services.notifications import notification_types, send_notice
 
 # 导入 providers 包会触发各来源类的 @register 注册。providers 由并行流程提供，
 # 未就绪或单个来源导入异常时不应影响插件本体加载，故此处包裹兜底。
@@ -75,7 +75,7 @@ class AutomaticSubscriptionAssistant(
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/Aqr-K/MoviePilot-Plugins/main/icons/Auto_Subscribe_Assistant.png"
     # 插件版本
-    plugin_version = "3.5.0"
+    plugin_version = "3.5.1"
     # 插件作者
     plugin_author = "Aqr-K"
     # 作者主页
@@ -255,6 +255,10 @@ class AutomaticSubscriptionAssistant(
         """Vue 模式无需 Vuetify 详情页，历史由前端 Page 组件经 API 渲染。"""
         return None
 
+    def get_notification_types(self):
+        """向宿主通知模板设置页提供来源通知类型和预览样本。"""
+        return notification_types(self.plugin_name)
+
     def get_dashboard_meta(self) -> Optional[List[Dict[str, str]]]:
         """声明可用的仪表盘部件（供宿主仪表盘「添加组件」列出）。"""
         return [{"key": "overview", "name": "自动订阅助手 · 订阅概览"}]
@@ -298,10 +302,7 @@ class AutomaticSubscriptionAssistant(
                     f"{spec.provider_name} 的 cron 表达式非法（{cron}）: {exc}"
                 )
                 if pconf.notify:
-                    self.systemmessage.put(
-                        f"{spec.provider_name} 的定时表达式非法：{cron}",
-                        title=self.plugin_name,
-                    )
+                    send_notice(self, spec, invalid_cron=cron)
                 continue
             services.append(
                 {
@@ -397,15 +398,7 @@ class AutomaticSubscriptionAssistant(
         finally:
             self._run_end(provider_id)
             if pconf.notify and not context.event.is_set():
-                try:
-                    self.systemmessage.put(
-                        format_run_result(
-                            spec.provider_name, stats, errors[-1] if errors else None
-                        ),
-                        title=self.plugin_name,
-                    )
-                except Exception as exc:  # noqa: BLE001 - 通知失败不改变本轮运行结果
-                    logger.warning(f"{spec.provider_name} 运行通知发送失败: {exc}")
+                send_notice(self, spec, stats=stats, error=errors[-1] if errors else None)
 
     def _run_enabled_once(self):
         """立即运行：依次执行所有启用来源，结束后复位 onlyonce。

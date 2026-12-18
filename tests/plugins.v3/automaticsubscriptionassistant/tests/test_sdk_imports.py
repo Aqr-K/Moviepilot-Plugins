@@ -5,6 +5,7 @@ import ast
 import importlib
 from pathlib import Path
 
+from app.sdk.plugin import _PluginBase
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[4] / "plugins.v3" / "automaticsubscriptionassistant"
 # 这些调用在当前 SDK 中没有公开替代，具体用途与迁移限制见插件架构文档。
@@ -17,7 +18,7 @@ _INTERNAL_IMPORTS = {
     "providers/popular.py": {"app.adapters.external.server": {"MoviePilotServerHelper"}},
 }
 _SCHEMA_IMPORTS = {
-    "app.schemas.types": {"EventType", "MediaType", "MediaSource"},
+    "app.schemas.types": {"EventType", "MediaType", "MediaSource", "MessageType"},
     "app.schemas.event": {"ConfigChangeEventData"},
     "app.schemas.subscribe": {"Subscribe"},
 }
@@ -41,7 +42,15 @@ def test_host_imports_use_available_public_sdk():
             names = {alias.name for alias in node.names}
             if module_name == "app.sdk" or module_name.startswith("app.sdk."):
                 assert not any(part.startswith("_") for part in module_name.split(".")), module_name
-                module = importlib.import_module(module_name)
+                try:
+                    module = importlib.import_module(module_name)
+                except ModuleNotFoundError as exc:
+                    # 旧版宿主只允许缺少可选通知模块，不能忽略其内部依赖异常。
+                    assert exc.name == module_name == "app.sdk.notification"
+                    assert not hasattr(_PluginBase, "get_notification_types")
+                    assert relative == "services/notifications.py"
+                    assert names == {"PluginNotificationSample", "PluginNotificationType"}
+                    continue
                 assert all(hasattr(module, name) for name in names), (relative, module_name, names)
             elif module_name in _SCHEMA_IMPORTS:
                 assert names <= _SCHEMA_IMPORTS[module_name], (relative, module_name, names)

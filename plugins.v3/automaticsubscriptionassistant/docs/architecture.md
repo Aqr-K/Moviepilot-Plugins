@@ -1,6 +1,6 @@
 # 自动订阅助手 v3 架构
 
-本插件后续仅维护、测试和发布 MoviePilot v3 版本。源码位于 `plugins.v3/automaticsubscriptionassistant/`，安装后由宿主加载到 `app/plugins/automaticsubscriptionassistant/`。本文以该目录当前源码为依据，对应插件 3.4.2；发行包以 Release 为准。
+本插件后续仅维护、测试和发布 MoviePilot v3 版本。源码位于 `plugins.v3/automaticsubscriptionassistant/`，安装后由宿主加载到 `app/plugins/automaticsubscriptionassistant/`。本文以该目录当前源码为依据，对应插件 3.5.1；发行包以 Release 为准。
 
 ## 模块职责
 
@@ -18,7 +18,7 @@
 | `core/runner.py` | 单来源抓取与逐条执行、退出信号、统计、异常兜底和历史修剪 |
 | `db/models/`、`db/oper/` | 独立 ORM 表模型与使用调用方 Session 的 SQL 操作 |
 | `database/` | Alembic 版本迁移、旧 KV 接管、数据库事务、备份与停机维护恢复 |
-| `services/` | 历史事务重试、黑名单校验与匹配 |
+| `services/` | 历史事务重试、黑名单校验与匹配、来源通知与模板样本 |
 | `api/` | 按领域拆分的 HTTP 端点与路由声明 |
 | `core/subscribes.py` | 管理本插件用户名对应的订阅，复核归属后退订或暂停/恢复 |
 | `providers/music_common.py`、`providers/music_catalogs.py` | 音乐候选投影及固定官方榜单目录 |
@@ -33,6 +33,7 @@
 | 能力 | 使用入口 |
 | --- | --- |
 | 插件基类、KV 与插件数据库句柄 | `app.sdk.plugin._PluginBase` 及其公开方法 |
+| 插件通知模板（可选） | `app.sdk.notification.PluginNotificationType`、`PluginNotificationSample` 和基类的 `post_message` |
 | 配置、日志、事件与调度 | `app.sdk.config`、`app.sdk.logging`、`app.sdk.events`、`app.sdk.scheduler` |
 | HTTP、页面解析 | `app.sdk.network`、`app.sdk.utilities` |
 | 浏览器上下文 | `app.sdk.browser.launch_browser_context` |
@@ -51,13 +52,15 @@
 - `app.db.oper.subscribe.SubscribeOper`：删除订阅与修改状态；读取已迁至查询 SDK。
 - `app.adapters.external.server.MoviePilotServerHelper`：官方热门订阅统计及空结果诊断。
 
-`MediaType/MediaSource/EventType`、`ConfigChangeEventData`、`Subscribe` 继续使用公开的 `app.schemas` 模型；当前 SDK 没有对应导出。不使用 `app.sdk._legacy` 私有兼容入口替代这些依赖。最低宿主版本为 MoviePilot **3.0.3**：已核对官方标签，3.0.0–3.0.2 尚无 `app.sdk.plugin` 入口，3.0.3 已导出 `_PluginBase`；查询、浏览器和媒体接口也已公开。该版本要求按官方源码入口核定，本地完整回归使用当前开发宿主。
+`MediaType/MediaSource/EventType/MessageType`、`ConfigChangeEventData`、`Subscribe` 继续使用公开的 `app.schemas` 模型。当前 SDK 没有对应导出。不使用 `app.sdk._legacy` 私有兼容入口替代这些依赖。最低宿主版本为 MoviePilot **3.0.3**。3.0.0–3.0.2 尚无 `app.sdk.plugin` 入口，3.0.3 已导出 `_PluginBase`，查询、浏览器和媒体接口也已公开。
 
-`test_sdk_imports.py` 校验所有 SDK 导出真实存在，并限制剩余内部导入的文件、路径及符号。官方补齐接口后应同时更新实现和该检查。
+`test_sdk_imports.py` 校验 SDK 导出和剩余内部导入的文件、路径及符号。仅当宿主基类缺少 `get_notification_types` 时，允许缺少可选的 `app.sdk.notification` 模块。
 
 ## 执行流程
 
-通知由 `providers.<provider_id>.notify` 独立控制，默认关闭；来源与调度区域提供开关。全局设置不再提供通知总开关，也不回退旧全局值。运行结束汇总一条通知；部分处理后抓取失败合并统计与错误，避免同时发送失败和成功。空结果同样通知，停止中的旧任务不发送结果；通知发送失败只记录日志。
+通知由 `providers.<provider_id>.notify` 独立控制，默认关闭。每个来源每轮汇总一条通知，部分处理后失败时合并统计与错误。空结果和定时表达式错误也遵循该开关，停止中的旧任务不发送结果。
+
+`services/notifications.py` 用同一构造函数生成[通知样本和实际变量](../README.md#自定义通知模板)。`get_notification_types()` 只使用固定样本。宿主基类提供该钩子且能导入通知类型与样本时，插件调用 `post_message(mtype=MessageType.Plugin, notice_type=..., template_vars=...)`。宿主选择通用模板和源插件覆盖 `pluginMessage:AutomaticSubscriptionAssistant`，负责渲染和收件人路由。旧版宿主继续调用 `systemmessage.put`。发送异常只记录日志，避免在部分投递后重复发送或中断其他来源的注册。
 
 每个启用且 cron 有效的来源注册独立任务。`POST /run` 则安排指定来源在约 3 秒后执行。
 
